@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mini Green API</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">WhatsApp Web MVP</p>
+          <h1>Mini Green API</h1>
+          <p class="hero-text">
+            QR login, session storage, realtime status, incoming messages and REST API for one
+            WhatsApp account.
+          </p>
+        </div>
+        <div class="status-pill" id="statusBadge">disconnected</div>
+      </header>
+
+      <main class="dashboard">
+        <section class="card">
+          <div class="section-head">
+            <h2>Connection</h2>
+          </div>
+
+          <div class="meta-grid">
+            <div class="meta-item">
+              <span>Status</span>
+              <strong id="statusText">disconnected</strong>
+            </div>
+            <div class="meta-item">
+              <span>Phone</span>
+              <strong id="phoneText">-</strong>
+            </div>
+            <div class="meta-item">
+              <span>Last Connection</span>
+              <strong id="lastConnectionText">-</strong>
+            </div>
+          </div>
+
+          <p class="connection-note" id="connectionNote"></p>
+
+          <div class="qr-panel" id="qrPanel">
+            <img id="qrImage" alt="WhatsApp QR code" hidden />
+            <p id="qrHint">QR code will appear here when the client requests authentication.</p>
+          </div>
+
+          <div class="action-row">
+            <button type="button" id="restartButton">Restart</button>
+            <button type="button" class="danger" id="logoutButton">Logout</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="section-head">
+            <h2>Send Message</h2>
+          </div>
+
+          <form id="sendMessageForm" class="form-stack">
+            <label>
+              <span>Phone</span>
+              <input id="phoneInput" name="phone" placeholder="996555123456" autocomplete="off" />
+            </label>
+
+            <label>
+              <span>Message</span>
+              <textarea
+                id="messageInput"
+                name="message"
+                rows="5"
+                placeholder="Type a message to send"
+              ></textarea>
+            </label>
+
+            <button type="submit" id="sendButton">Send</button>
+          </form>
+
+          <p class="help-text">
+            Use phone in international format without <code>+</code>. The API converts it to
+            <code>996XXXXXXXXX@c.us</code>.
+          </p>
+          <p class="result-text" id="sendResult"></p>
+        </section>
+
+        <section class="card card-wide">
+          <div class="section-head">
+            <h2>Latest Incoming Messages</h2>
+            <button type="button" class="ghost" id="refreshMessagesButton">Refresh</button>
+          </div>
+
+          <ul class="messages-list" id="messagesList"></ul>
+        </section>
+      </main>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
