@@ -8,6 +8,20 @@ export default class WebhookService {
     return Boolean(this.webhookUrl);
   }
 
+  static extractClientPhone(payload) {
+    if (payload?.clientPhone) {
+      return payload.clientPhone;
+    }
+
+    const source = String(payload?.from || payload?.chatId || '');
+    if (source.endsWith('@lid')) {
+      return null;
+    }
+
+    const phone = source.split('@')[0].replace(/\D/g, '');
+    return phone || null;
+  }
+
   async sendMessageReceived(payload) {
     if (!this.isEnabled()) {
       return false;
@@ -24,11 +38,10 @@ export default class WebhookService {
       });
 
       if (!response.ok) {
-        const responseBody = await response.text().catch(() => '');
         this.logger.warn(
           {
-            statusCode: response.status,
-            responseBody
+            clientPhone: WebhookService.extractClientPhone(payload),
+            statusCode: response.status
           },
           'Webhook delivery failed'
         );
@@ -37,7 +50,14 @@ export default class WebhookService {
 
       return true;
     } catch (error) {
-      this.logger.error({ err: error, webhookUrl: this.webhookUrl }, 'Webhook request failed');
+      this.logger.error(
+        {
+          clientPhone: WebhookService.extractClientPhone(payload),
+          webhookUrl: this.webhookUrl,
+          error: error?.message || String(error)
+        },
+        'Webhook request failed'
+      );
       return false;
     }
   }

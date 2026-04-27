@@ -8,6 +8,7 @@ const { Client, LocalAuth } = whatsappWeb;
 const LEGACY_PERSONAL_SUFFIX = '@s.whatsapp.net';
 const API_PERSONAL_SUFFIX = '@c.us';
 const GROUP_SUFFIX = '@g.us';
+const LID_SUFFIX = '@lid';
 
 function toIsoTimestamp(timestamp) {
   if (!timestamp) {
@@ -35,6 +36,14 @@ function extractPhone(userId) {
   }
 
   return serializedId.split('@')[0].split(':')[0] || null;
+}
+
+function isPhoneJid(chatId) {
+  return chatId.endsWith(API_PERSONAL_SUFFIX) || chatId.endsWith(LEGACY_PERSONAL_SUFFIX);
+}
+
+function uniqueValues(values) {
+  return [...new Set(values.filter(Boolean))];
 }
 
 function getMessageId(message) {
@@ -87,6 +96,14 @@ export function toExternalChatId(chatId) {
   return chatId;
 }
 
+function isSupportedChatId(chatId) {
+  return (
+    chatId.endsWith(API_PERSONAL_SUFFIX) ||
+    chatId.endsWith(GROUP_SUFFIX) ||
+    chatId.endsWith(LID_SUFFIX)
+  );
+}
+
 export default class WhatsAppClient {
   constructor({ config, io, logger, messageStore, webhookService }) {
     this.config = config;
@@ -99,6 +116,7 @@ export default class WhatsAppClient {
     this.startPromise = null;
     this.reconnectTimer = null;
     this.reconnectDelayMs = 3000;
+    this.clientPhoneCache = new Map();
     this.state = {
       status: 'disconnected',
       phone: null,
@@ -143,6 +161,85 @@ export default class WhatsAppClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+  }
+
+  cacheClientPhone(identifier, phone) {
+    const normalizedIdentifier = normalizeExternalChatId(identifier);
+    const normalizedPhone = normalizePhone(phone);
+
+    if (!normalizedIdentifier || !normalizedPhone) {
+      return;
+    }
+
+    this.clientPhoneCache.set(normalizedIdentifier, normalizedPhone);
+  }
+
+  getCachedClientPhone(...identifiers) {
+    for (const identifier of identifiers) {
+      const normalizedIdentifier = normalizeExternalChatId(identifier);
+      if (!normalizedIdentifier) {
+        continue;
+      }
+
+      const cachedPhone = this.clientPhoneCache.get(normalizedIdentifier);
+      if (cachedPhone) {
+        return cachedPhone;
+      }
+
+      if (isPhoneJid(normalizedIdentifier)) {
+        const directPhone = normalizePhone(extractPhone(normalizedIdentifier));
+        if (directPhone) {
+          this.cacheClientPhone(normalizedIdentifier, directPhone);
+          return directPhone;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async resolveClientPhone(client, ...identifiers) {
+    const normalizedIdentifiers = uniqueValues(
+      identifiers.map((identifier) => normalizeExternalChatId(identifier))
+    );
+
+    const cachedPhone = this.getCachedClientPhone(...normalizedIdentifiers);
+    if (cachedPhone) {
+      return cachedPhone;
+    }
+
+    const lidIds = normalizedIdentifiers.filter((identifier) => identifier.endsWith(LID_SUFFIX));
+    if (!lidIds.length || typeof client?.getContactLidAndPhone !== 'function') {
+      return null;
+    }
+
+    try {
+      const mappings = await client.getContactLidAndPhone(lidIds);
+
+      for (const mapping of mappings || []) {
+        const lid = normalizeExternalChatId(mapping?.lid);
+        const phoneJid = normalizeExternalChatId(mapping?.pn);
+        const resolvedPhone = normalizePhone(extractPhone(phoneJid));
+
+        if (lid && resolvedPhone) {
+          this.cacheClientPhone(lid, resolvedPhone);
+        }
+
+        if (phoneJid && resolvedPhone) {
+          this.cacheClientPhone(phoneJid, resolvedPhone);
+        }
+      }
+    } catch (error) {
+      this.logger.warn(
+        {
+          identifiers: lidIds,
+          error: error?.message || String(error)
+        },
+        'Failed to resolve WhatsApp lid to phone number'
+      );
+    }
+
+    return this.getCachedClientPhone(...normalizedIdentifiers);
   }
 
   scheduleReconnect(delayMs = this.reconnectDelayMs) {
@@ -349,14 +446,30 @@ export default class WhatsAppClient {
     this.messageStore.markProcessedMessage(processedKey);
 
     const chatId = normalizeExternalChatId(message.from);
-    if (!chatId || (!chatId.endsWith(API_PERSONAL_SUFFIX) && !chatId.endsWith(GROUP_SUFFIX))) {
+    if (!chatId || !isSupportedChatId(chatId)) {
+      this.logger.warn(
+        {
+          rawFrom: message.from,
+          normalizedChatId: chatId,
+          messageId,
+          type: message.type
+        },
+        'Skipping unsupported incoming WhatsApp chat id'
+      );
       return;
     }
 
+    const fromId = normalizeExternalChatId(message.author || message.from);
+    const clientPhone =
+      (await this.resolveClientPhone(client, fromId, chatId)) ||
+      (isPhoneJid(fromId) ? normalizePhone(extractPhone(fromId)) : null) ||
+      (isPhoneJid(chatId) ? normalizePhone(extractPhone(chatId)) : null) ||
+      null;
     const payload = {
       id: messageId || processedKey,
       chatId,
-      from: normalizeExternalChatId(message.author || message.from),
+      from: fromId,
+      clientPhone,
       text: String(message.body || ''),
       timestamp: toIsoTimestamp(message.timestamp),
       fromMe: false
@@ -371,10 +484,8 @@ export default class WhatsAppClient {
 
     this.logger.info(
       {
-        chatId: payload.chatId,
-        from: payload.from,
-        messageId: payload.id,
-        text: payload.text
+        clientPhone: payload.clientPhone,
+        messageId: payload.id
       },
       'Incoming WhatsApp message'
     );
@@ -385,6 +496,7 @@ export default class WhatsAppClient {
       event: 'message.received',
       chatId: payload.chatId,
       from: payload.from,
+      clientPhone: payload.clientPhone,
       text: payload.text,
       messageId: payload.id,
       timestamp: payload.timestamp
@@ -399,6 +511,10 @@ export default class WhatsAppClient {
     const normalizedChatId = normalizeExternalChatId(chatId);
     const response = await this.client.sendMessage(normalizedChatId, message);
     const messageId = getMessageId(response);
+    const clientPhone =
+      (await this.resolveClientPhone(this.client, normalizedChatId)) ||
+      (isPhoneJid(normalizedChatId) ? normalizePhone(extractPhone(normalizedChatId)) : null) ||
+      null;
 
     if (messageId) {
       this.messageStore.storeMessageContent({
@@ -407,6 +523,14 @@ export default class WhatsAppClient {
         message: response?.rawData || { body: message }
       });
     }
+
+    this.logger.info(
+      {
+        clientPhone,
+        messageId
+      },
+      'Outgoing WhatsApp message sent'
+    );
 
     return {
       success: true,
